@@ -494,6 +494,46 @@ body.shelf-mode .status, body.shelf-mode .error { color: #f4eadc; }
 
 .noscript { padding: 1rem; }
 
+.lock-panel {
+  width: min(28rem, calc(100% - 2rem));
+  margin: 4rem auto;
+  color: #f4eadc;
+}
+
+.lock-panel h1 {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: clamp(1.8rem, 4vw, 2.4rem);
+  margin: 0 0 0.7rem;
+}
+
+.lock-panel p {
+  margin: 0 0 1.2rem;
+  color: #d9cbb8;
+  line-height: 1.5;
+}
+
+.lock-form {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.lock-form label { font-size: 0.92rem; }
+
+.lock-form input[type="password"] {
+  width: 100%;
+  border: 1px solid #4a3b30;
+  background: #2a211b;
+  color: #f4eadc;
+  border-radius: 0.6rem;
+  padding: 0.7rem 0.75rem;
+  font: inherit;
+}
+
+.lock-form button { justify-self: start; }
+
+.lock-error { margin: 0; color: #f0c2b8; }
+
 @media (max-width: 420px) {
   .topbar { gap: 0.4rem; }
 }
