@@ -15,6 +15,7 @@
   let toastTimer = 0;
   let activeBook = null;
   let activeChapter = null;
+  let shelfQuery = "";
   let lockInfo = null;
   let lockReady = false;
   let libraryKey = null;
@@ -313,6 +314,40 @@
     return (a || "").replace(/\s+/g, " ").trim().toLowerCase() === (b || "").replace(/\s+/g, " ").trim().toLowerCase();
   }
 
+  function titleMatches(title, query) {
+    const needle = (query || "").replace(/\s+/g, " ").trim().toLowerCase();
+    if (!needle) return true;
+    return (title || "").replace(/\s+/g, " ").trim().toLowerCase().includes(needle);
+  }
+
+  function applyShelfSearch() {
+    const query = shelfQuery.replace(/\s+/g, " ").trim();
+    let visible = 0;
+    for (const item of main.querySelectorAll(".shelf-item")) {
+      const match = titleMatches(item.dataset.title, query);
+      item.hidden = !match;
+      if (match) visible += 1;
+    }
+    for (const heading of main.querySelectorAll(".shelf-group")) {
+      const grid = heading.nextElementSibling;
+      const any = Boolean(grid && [...grid.querySelectorAll(".shelf-item")].some((item) => !item.hidden));
+      heading.hidden = !any;
+      if (grid) grid.hidden = !any;
+    }
+    const status = main.querySelector(".shelf-search-status");
+    const empty = main.querySelector(".shelf-search-empty");
+    if (status) {
+      if (!query || !visible) status.textContent = "";
+      else status.textContent = visible === 1 ? "1 title" : `${visible} titles`;
+    }
+    if (empty) {
+      empty.hidden = !query || visible > 0;
+      empty.textContent = query && !visible ? `No titles matched “${query}”.` : "";
+    }
+    const cont = main.querySelector(".continue");
+    if (cont) cont.hidden = Boolean(query);
+  }
+
   async function renderShelf() {
     setShelfChrome(true);
     document.title = "Folio";
@@ -330,7 +365,25 @@
       }),
     ]);
 
-    const nodes = [hero];
+    const searchInput = el("input", {
+      type: "search",
+      id: "shelf-search",
+      placeholder: "Search titles",
+      "aria-label": "Search book titles",
+      autocomplete: "off",
+    });
+    searchInput.value = shelfQuery;
+    searchInput.addEventListener("input", () => {
+      shelfQuery = searchInput.value;
+      applyShelfSearch();
+    });
+    const nodes = [
+      hero,
+      el("section", { class: "shelf-search" }, [
+        searchInput,
+        el("p", { class: "shelf-search-status", "aria-live": "polite" }),
+      ]),
+    ];
     if (last) {
       const place = state.books[last.id];
       const pct = bookProgress(last.id, last.chapters);
@@ -391,11 +444,13 @@
           ]),
         ]);
         const contents = el("a", { class: "button", href: `#/book/${book.id}`, text: "Contents" });
-        grid.append(el("div", { class: "shelf-item" }, [cover, contents]));
+        grid.append(el("div", { class: "shelf-item", "data-title": book.title }, [cover, contents]));
       }
       nodes.push(grid);
     }
+    nodes.push(el("p", { class: "shelf-search-empty empty", hidden: "true" }));
     main.replaceChildren(...nodes);
+    applyShelfSearch();
   }
 
   async function renderBook(id) {
@@ -818,6 +873,14 @@
     }
     const current = parseRoute();
     if (event.key === "Escape") closeDrawer();
+    if (current.name === "shelf" && event.key === "/") {
+      const search = document.getElementById("shelf-search");
+      if (search) {
+        event.preventDefault();
+        search.focus();
+      }
+      return;
+    }
     if (current.name !== "read" || !activeBook) return;
     const index = activeBook.chapters.findIndex((chapter) => chapter.id === activeChapter);
     if (event.key === "n" || event.key === "ArrowRight") {
