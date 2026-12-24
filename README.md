@@ -67,3 +67,33 @@ The checked-in JSON is enough to read. To regenerate the epics from Project Gute
 python3 scripts/build_books.py
 python3 scripts/build_tacitus.py
 ```
+
+## Optional library lock
+
+The shelf can stay open, as it is by default, or be locked with one password for the whole library.
+
+When the lock is off, there is no password and the catalog and books stay readable.
+
+When the lock is on:
+
+- Book titles and book text are encrypted locally with PBKDF2 and AES-GCM.
+- `books/catalog.json` and the book files hold only ciphertext.
+- Book files use opaque names, and the Tacitus sources plus the rebuild scripts are packed into an encrypted vault.
+- A visitor who fetches those files sees ciphertext, not titles or passages.
+- The browser asks for the password and decrypts after it is entered. The password and the plaintext are not sent to a server.
+
+Turn the lock on from this folder:
+
+```bash
+python3 scripts/lock_library.py
+```
+
+The script asks for the password, or reads `FOLIO_LOCK_PASSWORD` for a local setup. Then serve the folder as usual. Unlock in the browser with the same password. The unlock lasts for that browser tab.
+
+Turn the lock off and restore the plaintext files:
+
+```bash
+python3 scripts/unlock_library.py
+```
+
+Leave the lock off by not running the lock script. Do not commit the password. If this repository is public, earlier commits can still contain plaintext; the lock covers the files the running site serves after it is turned on.
