@@ -21,29 +21,96 @@
   let libraryKey = null;
   let lockedHash = "";
 
+  const SITE_SWAP_SEED = {
+    asshole: "jerk",
+    arsehole: "jerk",
+    bastard: "baseborn",
+    bastards: "baseborn",
+    bullshit: "nonsense",
+    crap: "rubbish",
+    damn: "darn",
+    damned: "darned",
+    dammit: "darn it",
+    damnation: "condemnation",
+    damnit: "darn it",
+    fuck: "frick",
+    fucked: "ruined",
+    fucker: "fool",
+    fuckers: "fools",
+    fucking: "freaking",
+    goddamn: "goshdarn",
+    goddamned: "goshdarned",
+    piss: "pee",
+    pissed: "annoyed",
+    shit: "crap",
+    shite: "crap",
+    slut: "minx",
+    sluts: "minxes",
+  };
+
+  const defaultSwaps = () => ({
+    seeded: true,
+    site: { ...SITE_SWAP_SEED },
+    books: {},
+  });
+
   const defaultState = () => ({
     prefs: { theme: "paper", fontSize: 18, leading: 1.7 },
     books: {},
     last: null,
+    swaps: defaultSwaps(),
   });
+
+  function cleanSwapMap(map) {
+    const next = {};
+    if (!map || typeof map !== "object") return next;
+    for (const [from, to] of Object.entries(map)) {
+      const key = normalizeSwapWord(from);
+      const replacement = String(to || "").trim();
+      if (key && replacement) next[key] = replacement;
+    }
+    return next;
+  }
+
+  function ensureSwaps(target = state) {
+    const current = target.swaps && typeof target.swaps === "object" ? target.swaps : {};
+    const site = cleanSwapMap(current.site);
+    const books = {};
+    if (current.books && typeof current.books === "object") {
+      for (const [id, map] of Object.entries(current.books)) {
+        const cleaned = cleanSwapMap(map);
+        if (Object.keys(cleaned).length) books[id] = cleaned;
+      }
+    }
+    if (!current.seeded) {
+      for (const [from, to] of Object.entries(SITE_SWAP_SEED)) {
+        if (!(from in site)) site[from] = to;
+      }
+    }
+    target.swaps = { seeded: true, site, books };
+  }
 
   function loadState() {
     try {
       const raw = localStorage.getItem(STORE_KEY) || localStorage.getItem(LEGACY_STORE_KEY);
       if (!raw) return defaultState();
       const parsed = JSON.parse(raw);
-      return {
+      const next = {
         ...defaultState(),
         ...parsed,
         prefs: { ...defaultState().prefs, ...(parsed.prefs || {}) },
         books: parsed.books || {},
       };
+      ensureSwaps(next);
+      return next;
     } catch {
       return defaultState();
     }
   }
 
   let state = loadState();
+  ensureSwaps();
+  saveState();
 
   function saveState() {
     localStorage.setItem(STORE_KEY, JSON.stringify(state));
@@ -314,6 +381,49 @@
     return (a || "").replace(/\s+/g, " ").trim().toLowerCase() === (b || "").replace(/\s+/g, " ").trim().toLowerCase();
   }
 
+  function normalizeSwapWord(value) {
+    return String(value || "")
+      .trim()
+      .replace(/[’]/g, "'")
+      .toLowerCase();
+  }
+
+  function isSwapWord(value) {
+    return /^[a-z]+(?:'[a-z]+)?$/.test(value);
+  }
+
+  function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function matchSwapCase(sample, replacement) {
+    if (!sample || !replacement) return replacement;
+    if (sample === sample.toUpperCase() && sample !== sample.toLowerCase()) return replacement.toUpperCase();
+    if (sample[0] === sample[0].toUpperCase() && sample.slice(1) === sample.slice(1).toLowerCase()) {
+      return replacement.charAt(0).toUpperCase() + replacement.slice(1);
+    }
+    return replacement;
+  }
+
+  function swapsForBook(bookId) {
+    const site = (state.swaps && state.swaps.site) || {};
+    const book = (state.swaps && state.swaps.books && state.swaps.books[bookId]) || {};
+    return { ...site, ...book };
+  }
+
+  function applySwaps(text, bookId) {
+    if (!text || !bookId) return text;
+    const map = swapsForBook(bookId);
+    const keys = Object.keys(map).sort((a, b) => b.length - a.length);
+    if (!keys.length) return text;
+    const pattern = new RegExp(`\\b(${keys.map(escapeRegExp).join("|")})\\b`, "gi");
+    return text.replace(pattern, (match) => matchSwapCase(match, map[normalizeSwapWord(match)] || match));
+  }
+
+  function displayText(text, bookId) {
+    return applySwaps(text, bookId);
+  }
+
   function titleMatches(title, query) {
     const needle = (query || "").replace(/\s+/g, " ").trim().toLowerCase();
     if (!needle) return true;
@@ -351,7 +461,10 @@
   async function renderShelf() {
     setShelfChrome(true);
     document.title = "Folio";
-    const actions = [el("button", { type: "button", text: "Places", onclick: openPlaces })];
+    const actions = [
+      el("button", { type: "button", text: "Places", onclick: openPlaces }),
+      el("button", { type: "button", text: "Words", onclick: () => openWordSwaps("site") }),
+    ];
     if (lockInfo) actions.push(el("button", { type: "button", text: "Lock", onclick: lockLibrary }));
     topActions.replaceChildren(...actions);
     renderStatus("Opening the shelf…");
@@ -462,6 +575,7 @@
     const contentsActions = [
       el("a", { class: "button", href: "#/", text: "Shelf" }),
       el("button", { type: "button", text: "Search", onclick: () => openSearch(book) }),
+      el("button", { type: "button", text: "Words", onclick: () => openWordSwaps("book", book) }),
     ];
     if (lockInfo) contentsActions.push(el("button", { type: "button", text: "Lock", onclick: lockLibrary }));
     topActions.replaceChildren(...contentsActions);
@@ -472,8 +586,8 @@
       list.append(
         el("li", {}, [
           el("a", { href: `#/read/${id}/${chapter.id}` }, [
-            el("span", { text: chapter.title }),
-            chapter.subtitle ? el("small", { text: sentence(chapter.subtitle) }) : null,
+            el("span", { text: displayText(chapter.title, id) }),
+            chapter.subtitle ? el("small", { text: displayText(sentence(chapter.subtitle), id) }) : null,
           ]),
         ])
       );
@@ -482,8 +596,8 @@
     main.replaceChildren(
       el("section", { class: "contents" }, [
         el("p", { class: "lede", text: book.translator ? `${book.author} · ${book.translator}` : book.author }),
-        el("h1", { text: book.title }),
-        el("p", { class: "lede", text: book.blurb }),
+        el("h1", { text: displayText(book.title, id) }),
+        el("p", { class: "lede", text: displayText(book.blurb, id) }),
         el("div", { class: "contents-actions" }, [
           el("a", { class: "button", href: startHref, text: place ? "Continue reading" : "Start reading" }),
           book.sourceUrl
@@ -528,7 +642,7 @@
     const chapter = book.chapters.find((item) => item.id === String(chapterId)) || book.chapters[0];
     activeBook = book;
     activeChapter = chapter.id;
-    document.title = `${chapter.title} · ${book.title}`;
+    document.title = `${displayText(chapter.title, id)} · ${book.title}`;
 
     const index = book.chapters.findIndex((item) => item.id === chapter.id);
     const prev = book.chapters[index - 1];
@@ -538,30 +652,33 @@
       el("a", { class: "button", href: "#/", text: "Shelf" }),
       el("a", { class: "button", href: `#/book/${id}`, text: "Contents" }),
       el("button", { type: "button", text: "Search", onclick: () => openSearch(book) }),
+      el("button", { type: "button", text: "Words", onclick: () => openWordSwaps("book", book) }),
       el("button", { type: "button", text: "Aa", "aria-label": "Reading look", onclick: openLook }),
     ];
     if (lockInfo) readerActions.push(el("button", { type: "button", text: "Lock", onclick: lockLibrary }));
     topActions.replaceChildren(...readerActions);
 
     const article = el("article", { class: "reader" });
-    article.append(el("p", { class: "lede", text: book.title }));
-    article.append(el("h1", { class: "reader-title", text: chapter.title }));
-    if (chapter.subtitle) article.append(el("p", { class: "subtitle", text: sentence(chapter.subtitle) }));
+    article.append(el("p", { class: "lede", text: displayText(book.title, id) }));
+    article.append(el("h1", { class: "reader-title", text: displayText(chapter.title, id) }));
+    if (chapter.subtitle) {
+      article.append(el("p", { class: "subtitle", text: displayText(sentence(chapter.subtitle), id) }));
+    }
 
     chapter.blocks.forEach((block, blockIndex) => {
       if (block.type === "note" && sameText(block.text, chapter.subtitle)) return;
       if (block.type === "verse") {
         const verse = el("div", { class: "verse", id: `b${blockIndex}` });
-        for (const line of block.lines) verse.append(el("p", { text: line }));
+        for (const line of block.lines) verse.append(el("p", { text: displayText(line, id) }));
         article.append(verse);
       } else if (block.type === "h") {
-        article.append(el("h2", { class: "section-head", id: `b${blockIndex}`, text: block.text }));
+        article.append(el("h2", { class: "section-head", id: `b${blockIndex}`, text: displayText(block.text, id) }));
       } else {
         article.append(
           el("p", {
             class: block.type === "note" ? "note" : "",
             id: `b${blockIndex}`,
-            text: block.text,
+            text: displayText(block.text, id),
           })
         );
       }
@@ -660,6 +777,181 @@
     return block.type === "verse" ? block.lines.join(" ") : block.text;
   }
 
+  function refreshAfterSwap() {
+    const current = parseRoute();
+    if (current.name === "read" && activeBook) {
+      renderReader(activeBook.id, activeChapter, current.hit);
+    } else if (current.name === "book") {
+      renderBook(current.id);
+    }
+  }
+
+  function swapEntries(map) {
+    return Object.entries(map || {}).sort((a, b) => a[0].localeCompare(b[0]));
+  }
+
+  function saveSwap(scope, bookId, from, to) {
+    ensureSwaps();
+    if (scope === "site") state.swaps.site[from] = to;
+    else {
+      if (!state.swaps.books[bookId]) state.swaps.books[bookId] = {};
+      state.swaps.books[bookId][from] = to;
+    }
+    saveState();
+  }
+
+  function removeSwap(scope, bookId, from) {
+    ensureSwaps();
+    if (scope === "site") delete state.swaps.site[from];
+    else if (state.swaps.books[bookId]) {
+      delete state.swaps.books[bookId][from];
+      if (!Object.keys(state.swaps.books[bookId]).length) delete state.swaps.books[bookId];
+    }
+    saveState();
+  }
+
+  function openWordSwaps(scope, book) {
+    const bookId = book && book.id;
+    const title = scope === "site" ? "Word swaps for every book" : `Word swaps for ${book.title}`;
+    openDrawer(title, (root) => {
+      const intro = el("p", {
+        class: "lede",
+        text:
+          scope === "site"
+            ? "These replacements appear in every book. A swap saved for one book wins for that word in that book. The stored book files stay unchanged."
+            : "These replacements appear only in this book, and they override a site-wide swap for the same word. Open Words on the shelf to edit the list used in every book.",
+      });
+      const fromInput = el("input", {
+        type: "text",
+        placeholder: "Word in the book",
+        "aria-label": "Word to replace",
+        autocomplete: "off",
+      });
+      const toInput = el("input", {
+        type: "text",
+        placeholder: "Show this instead",
+        "aria-label": "Replacement word",
+        autocomplete: "off",
+      });
+      const addBtn = el("button", { type: "button", text: "Save swap" });
+      const list = el("div", { class: "swap-list" });
+
+      function currentMap() {
+        ensureSwaps();
+        return scope === "site" ? state.swaps.site : state.swaps.books[bookId] || {};
+      }
+
+      function renderList() {
+        const entries = swapEntries(currentMap());
+        list.replaceChildren();
+        if (!entries.length) {
+          list.append(
+            el("p", {
+              class: "lede",
+              text: scope === "site" ? "No site-wide swaps yet." : "No swaps saved for this book yet.",
+            })
+          );
+          return;
+        }
+        for (const [from, to] of entries) {
+          const next = el("input", {
+            type: "text",
+            value: to,
+            "aria-label": `Replacement for ${from}`,
+          });
+          next.addEventListener("change", () => {
+            const replacement = next.value.trim();
+            if (!replacement) {
+              next.value = to;
+              toast("A replacement cannot be empty");
+              return;
+            }
+            saveSwap(scope, bookId, from, replacement);
+            toast("Swap saved");
+            refreshAfterSwap();
+            renderList();
+          });
+          const remove = el("button", {
+            type: "button",
+            text: "Remove",
+            onclick: () => {
+              removeSwap(scope, bookId, from);
+              toast("Swap removed");
+              refreshAfterSwap();
+              renderList();
+            },
+          });
+          list.append(
+            el("div", { class: "swap-row" }, [
+              el("strong", { text: from }),
+              el("span", { class: "swap-arrow", text: "→" }),
+              next,
+              remove,
+            ])
+          );
+        }
+      }
+
+      function addSwap() {
+        const from = normalizeSwapWord(fromInput.value);
+        const to = toInput.value.trim();
+        if (!isSwapWord(from)) {
+          toast("Enter a single word to replace");
+          fromInput.focus();
+          return;
+        }
+        if (!to) {
+          toast("Enter the replacement");
+          toInput.focus();
+          return;
+        }
+        saveSwap(scope, bookId, from, to);
+        fromInput.value = "";
+        toInput.value = "";
+        toast("Swap saved");
+        refreshAfterSwap();
+        renderList();
+        fromInput.focus();
+      }
+
+      addBtn.addEventListener("click", addSwap);
+      fromInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") addSwap();
+      });
+      toInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") addSwap();
+      });
+
+      root.append(
+        intro,
+        el("div", { class: "swap-form" }, [fromInput, toInput, addBtn]),
+        list
+      );
+
+      if (scope === "site") {
+        root.append(
+          el("div", { class: "contents-actions" }, [
+            el("button", {
+              type: "button",
+              text: "Restore starter swaps",
+              onclick: () => {
+                state.swaps.site = { ...SITE_SWAP_SEED };
+                state.swaps.seeded = true;
+                saveState();
+                toast("Starter swaps restored");
+                refreshAfterSwap();
+                renderList();
+              },
+            }),
+          ])
+        );
+      }
+
+      renderList();
+      fromInput.focus();
+    });
+  }
+
   function openSearch(book) {
     openDrawer(`Search ${book.title}`, (root) => {
       const input = el("input", {
@@ -679,20 +971,25 @@
         let count = 0;
         for (const chapter of book.chapters) {
           chapter.blocks.forEach((block, blockIndex) => {
-            const text = blockText(block);
-            const at = text.toLowerCase().indexOf(query);
+            const original = blockText(block);
+            const text = displayText(original, book.id);
+            const haystack = text.toLowerCase();
+            const originalHaystack = original.toLowerCase();
+            let at = haystack.indexOf(query);
+            if (at === -1) at = originalHaystack.indexOf(query);
             if (at === -1 || count >= 40) return;
+            const source = haystack.indexOf(query) === -1 ? original : text;
             count += 1;
             const start = Math.max(0, at - 42);
-            const snippet = text.slice(start, at + query.length + 72);
+            const snippet = source.slice(start, at + query.length + 72);
             hits.append(
               el("a", {
                 class: "hit",
                 href: `#/read/${book.id}/${chapter.id}/b${blockIndex}`,
                 onclick: closeDrawer,
               }, [
-                el("span", { text: chapter.title }),
-                el("small", { text: `${start > 0 ? "…" : ""}${snippet}${at + query.length + 72 < text.length ? "…" : ""}` }),
+                el("span", { text: displayText(chapter.title, book.id) }),
+                el("small", { text: `${start > 0 ? "…" : ""}${snippet}${at + query.length + 72 < source.length ? "…" : ""}` }),
               ])
             );
           });
@@ -747,6 +1044,7 @@
             prefs: { ...defaultState().prefs, ...(parsed.prefs || {}) },
             books: parsed.books || {},
           };
+          ensureSwaps();
           saveState();
           applyPrefs();
           closeDrawer();
