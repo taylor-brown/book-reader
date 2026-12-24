@@ -7,12 +7,18 @@
   const backdrop = document.getElementById("backdrop");
   const toastEl = document.getElementById("toast");
 
+  const SESSION_KEY = "folio:unlock";
+  const CHECK_PLAINTEXT = "folio-lock-v1";
   const bookCache = new Map();
   let catalog = [];
   let saveTimer = 0;
   let toastTimer = 0;
   let activeBook = null;
   let activeChapter = null;
+  let lockInfo = null;
+  let lockReady = false;
+  let libraryKey = null;
+  let lockedHash = "";
 
   const defaultState = () => ({
     prefs: { theme: "paper", fontSize: 18, leading: 1.7 },
@@ -74,19 +80,161 @@
     location.hash = path;
   }
 
+  function bytesToB64(bytes) {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function b64ToBytes(value) {
+    const binary = atob(value);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  function isEnvelope(payload) {
+    return Boolean(payload && typeof payload === "object" && payload.enc === 1 && payload.iv && payload.data);
+  }
+
+  async function loadLock() {
+    if (lockReady) return lockInfo;
+    const response = await fetch("books/lock.json", { cache: "no-store" });
+    if (response.status === 404) {
+      lockInfo = null;
+      lockReady = true;
+      return lockInfo;
+    }
+    if (!response.ok) throw new Error("The library lock could not be loaded.");
+    lockInfo = await response.json();
+    lockReady = true;
+    return lockInfo;
+  }
+
+  async function importLibraryKey(raw) {
+    return crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, true, ["decrypt"]);
+  }
+
+  async function deriveLibraryKey(password, lock) {
+    const base = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    return crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: b64ToBytes(lock.salt),
+        iterations: Number(lock.iterations),
+        hash: "SHA-256",
+      },
+      base,
+      { name: "AES-GCM", length: 256 },
+      true,
+      ["decrypt"]
+    );
+  }
+
+  async function decryptBytes(key, envelope) {
+    if (!isEnvelope(envelope)) throw new Error("That file is not locked ciphertext.");
+    return crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: b64ToBytes(envelope.iv) },
+      key,
+      b64ToBytes(envelope.data)
+    );
+  }
+
+  async function decryptJson(key, envelope) {
+    const plain = await decryptBytes(key, envelope);
+    return JSON.parse(new TextDecoder().decode(plain));
+  }
+
+  async function keyMatchesLock(key, lock) {
+    const plain = await decryptBytes(key, lock.check);
+    return new TextDecoder().decode(plain) === CHECK_PLAINTEXT;
+  }
+
+  async function restoreSession(lock) {
+    try {
+      const raw = sessionStorage.getItem(SESSION_KEY);
+      if (!raw) return false;
+      const saved = JSON.parse(raw);
+      if (!saved || saved.salt !== lock.salt || Number(saved.iterations) !== Number(lock.iterations) || !saved.key) {
+        sessionStorage.removeItem(SESSION_KEY);
+        return false;
+      }
+      const key = await importLibraryKey(b64ToBytes(saved.key));
+      if (!(await keyMatchesLock(key, lock))) {
+        sessionStorage.removeItem(SESSION_KEY);
+        return false;
+      }
+      libraryKey = key;
+      return true;
+    } catch {
+      sessionStorage.removeItem(SESSION_KEY);
+      return false;
+    }
+  }
+
+  async function saveSession(lock, key) {
+    const raw = await crypto.subtle.exportKey("raw", key);
+    sessionStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({
+        salt: lock.salt,
+        iterations: lock.iterations,
+        key: bytesToB64(new Uint8Array(raw)),
+      })
+    );
+  }
+
+  function clearUnlock() {
+    libraryKey = null;
+    catalog = [];
+    bookCache.clear();
+    sessionStorage.removeItem(SESSION_KEY);
+  }
+
+  async function libraryIsOpen() {
+    const lock = await loadLock();
+    if (!lock) return true;
+    if (libraryKey) return true;
+    return restoreSession(lock);
+  }
+
   async function getCatalog() {
     if (catalog.length) return catalog;
-    const response = await fetch("books/catalog.json");
+    const response = await fetch("books/catalog.json", { cache: "no-store" });
     if (!response.ok) throw new Error("The shelf list could not be loaded.");
-    catalog = await response.json();
+    const payload = await response.json();
+    if (lockInfo) {
+      if (!libraryKey) throw new Error("The library is locked.");
+      if (!isEnvelope(payload)) throw new Error("The locked catalog is not ciphertext.");
+      catalog = await decryptJson(libraryKey, payload);
+    } else {
+      if (isEnvelope(payload)) throw new Error("The shelf list could not be loaded.");
+      catalog = payload;
+    }
     return catalog;
   }
 
   async function getBook(id) {
     if (bookCache.has(id)) return bookCache.get(id);
-    const response = await fetch(`books/${id}.json`);
+    const books = await getCatalog();
+    const entry = books.find((item) => item.id === id);
+    if (!entry) throw new Error("That book could not be opened.");
+    const file = lockInfo ? entry.file : id;
+    if (!file) throw new Error("That book could not be opened.");
+    const response = await fetch(`books/${file}.json`, { cache: "no-store" });
     if (!response.ok) throw new Error("That book could not be opened.");
-    const book = await response.json();
+    const payload = await response.json();
+    const book = lockInfo ? await decryptJson(libraryKey, payload) : payload;
+    if (lockInfo && !isEnvelope(payload)) throw new Error("That book is not locked ciphertext.");
     bookCache.set(id, book);
     return book;
   }
@@ -168,9 +316,9 @@
   async function renderShelf() {
     setShelfChrome(true);
     document.title = "Folio";
-    topActions.replaceChildren(
-      el("button", { type: "button", text: "Places", onclick: openPlaces })
-    );
+    const actions = [el("button", { type: "button", text: "Places", onclick: openPlaces })];
+    if (lockInfo) actions.push(el("button", { type: "button", text: "Lock", onclick: lockLibrary }));
+    topActions.replaceChildren(...actions);
     renderStatus("Opening the shelf…");
     const books = await getCatalog();
     const last = state.last && state.books[state.last] ? books.find((book) => book.id === state.last) : null;
@@ -256,10 +404,12 @@
     const book = await getBook(id);
     document.title = `${book.title} · Folio`;
     const place = state.books[id];
-    topActions.replaceChildren(
+    const contentsActions = [
       el("a", { class: "button", href: "#/", text: "Shelf" }),
-      el("button", { type: "button", text: "Search", onclick: () => openSearch(book) })
-    );
+      el("button", { type: "button", text: "Search", onclick: () => openSearch(book) }),
+    ];
+    if (lockInfo) contentsActions.push(el("button", { type: "button", text: "Lock", onclick: lockLibrary }));
+    topActions.replaceChildren(...contentsActions);
 
     const startHref = place ? `#/read/${id}/${place.chapter}` : `#/read/${id}/1`;
     const list = el("ol", { class: "chapter-list" });
@@ -329,12 +479,14 @@
     const prev = book.chapters[index - 1];
     const next = book.chapters[index + 1];
 
-    topActions.replaceChildren(
+    const readerActions = [
       el("a", { class: "button", href: "#/", text: "Shelf" }),
       el("a", { class: "button", href: `#/book/${id}`, text: "Contents" }),
       el("button", { type: "button", text: "Search", onclick: () => openSearch(book) }),
-      el("button", { type: "button", text: "Aa", "aria-label": "Reading look", onclick: openLook })
-    );
+      el("button", { type: "button", text: "Aa", "aria-label": "Reading look", onclick: openLook }),
+    ];
+    if (lockInfo) readerActions.push(el("button", { type: "button", text: "Lock", onclick: lockLibrary }));
+    topActions.replaceChildren(...readerActions);
 
     const article = el("article", { class: "reader" });
     article.append(el("p", { class: "lede", text: book.title }));
@@ -554,12 +706,94 @@
     });
   }
 
+  function hideLockedRoute() {
+    const hash = location.hash.replace(/^#/, "") || "/";
+    if (hash !== "/") lockedHash = hash;
+    if (location.hash && location.hash !== "#/" && location.hash !== "#") {
+      history.replaceState(null, "", "#/");
+    }
+  }
+
+  function lockLibrary() {
+    clearUnlock();
+    hideLockedRoute();
+    renderLock();
+  }
+
+  function renderLock(message) {
+    setShelfChrome(true);
+    document.title = "Folio";
+    topActions.replaceChildren();
+    closeDrawer();
+    activeBook = null;
+    activeChapter = null;
+
+    const password = el("input", {
+      id: "library-password",
+      type: "password",
+      name: "password",
+      autocomplete: "current-password",
+      "aria-label": "Library password",
+    });
+    const error = el("p", { class: "error lock-error", text: message || "", hidden: message ? null : "true" });
+    if (!message) error.hidden = true;
+    const submit = el("button", { type: "submit", text: "Unlock" });
+    const form = el("form", { class: "lock-form" }, [
+      el("label", { for: "library-password", text: "Password" }),
+      password,
+      error,
+      submit,
+    ]);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      submit.textContent = "Unlocking…";
+      error.hidden = true;
+      try {
+        const lock = await loadLock();
+        const key = await deriveLibraryKey(password.value, lock);
+        if (!(await keyMatchesLock(key, lock))) throw new Error("bad password");
+        libraryKey = key;
+        await saveSession(lock, key);
+        password.value = "";
+        if (lockedHash) {
+          const next = lockedHash;
+          lockedHash = "";
+          location.hash = `#${next}`;
+          return;
+        }
+        await route();
+      } catch {
+        libraryKey = null;
+        sessionStorage.removeItem(SESSION_KEY);
+        password.value = "";
+        renderLock("That password did not unlock the library.");
+      }
+    });
+
+    main.replaceChildren(
+      el("section", { class: "lock-panel" }, [
+        el("h1", { text: "This library is locked." }),
+        el("p", {
+          text: "Enter the library password to read. Decryption happens in this browser. The password is not sent anywhere.",
+        }),
+        form,
+      ])
+    );
+    password.focus();
+  }
+
   async function route() {
     closeDrawer();
     activeBook = null;
     activeChapter = null;
     const current = parseRoute();
     try {
+      if (!(await libraryIsOpen())) {
+        hideLockedRoute();
+        renderLock();
+        return;
+      }
       if (current.name === "book") await renderBook(current.id);
       else if (current.name === "read") await renderReader(current.id, current.chapter, current.hit);
       else await renderShelf();
