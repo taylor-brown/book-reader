@@ -1,5 +1,6 @@
 (() => {
-  const STORE_KEY = "epic-shelf:v1";
+  const STORE_KEY = "folio:v1";
+  const LEGACY_STORE_KEY = "epic-shelf:v1";
   const main = document.getElementById("main");
   const topActions = document.getElementById("top-actions");
   const drawer = document.getElementById("drawer");
@@ -21,7 +22,7 @@
 
   function loadState() {
     try {
-      const raw = localStorage.getItem(STORE_KEY);
+      const raw = localStorage.getItem(STORE_KEY) || localStorage.getItem(LEGACY_STORE_KEY);
       if (!raw) return defaultState();
       const parsed = JSON.parse(raw);
       return {
@@ -39,6 +40,7 @@
 
   function saveState() {
     localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    localStorage.removeItem(LEGACY_STORE_KEY);
   }
 
   function applyPrefs() {
@@ -165,7 +167,7 @@
 
   async function renderShelf() {
     setShelfChrome(true);
-    document.title = "Epic Shelf";
+    document.title = "Folio";
     topActions.replaceChildren(
       el("button", { type: "button", text: "Places", onclick: openPlaces })
     );
@@ -252,7 +254,7 @@
     setShelfChrome(false);
     renderStatus("Opening the contents…");
     const book = await getBook(id);
-    document.title = `${book.title} · Epic Shelf`;
+    document.title = `${book.title} · Folio`;
     const place = state.books[id];
     topActions.replaceChildren(
       el("a", { class: "button", href: "#/", text: "Shelf" }),
@@ -520,7 +522,7 @@
         onclick: () => {
           const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
           const url = URL.createObjectURL(blob);
-          const link = el("a", { href: url, download: "epic-shelf-places.json" });
+          const link = el("a", { href: url, download: "folio-places.json" });
           link.click();
           URL.revokeObjectURL(url);
         },

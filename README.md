@@ -1,4 +1,4 @@
-# Epic Shelf
+# Folio
 
 A static bookshelf and reader. There is no server and no build step. The pages are HTML, CSS, and JavaScript, so the same folder can be served by GitHub Pages.
 
@@ -31,7 +31,7 @@ The Annals survive as Books I–VI and XI–XVI. The Histories survive as Books 
 
 ## What it remembers
 
-Reading place, type size, line spacing, and theme are stored in this browser under the `localStorage` key `epic-shelf:v1`. Nothing is sent anywhere. The place is per browser and per device.
+Reading place, type size, line spacing, and theme are stored in this browser under the `localStorage` key `folio:v1`. Nothing is sent anywhere. The place is per browser and per device. Places saved under the earlier `epic-shelf:v1` key are picked up once and moved to the new key.
 
 - Open a book again and the shelf offers **Resume**.
 - Each chapter has an address such as `#/read/tacitus-annals/1`.
