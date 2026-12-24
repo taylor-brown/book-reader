@@ -1,1 +1,68 @@
-# book-reader
+# Epic Shelf
+
+A static bookshelf and reader. There is no server and no build step. The pages are HTML, CSS, and JavaScript, so the same folder can be served by GitHub Pages.
+
+The shelf holds the epics:
+
+- *The Iliad*, Homer, translated by Samuel Butler
+- *The Odyssey*, Homer, translated by Samuel Butler
+- *The Aeneid*, Virgil, translated by John Dryden
+- *Beowulf*, translated by J. Lesslie Hall
+- *Paradise Lost*, John Milton
+- *The Song of Roland*, translated by C. K. Scott Moncrieff
+
+And the works of Tacitus. The Church and Brodribb translations, 1864–1877, are the complete surviving set:
+
+- *Agricola*
+- *Germania*
+- *Dialogue on Orators*
+- *The Histories*
+- *The Annals*
+
+Older public-domain editions are on the shelf as well:
+
+- *Tacitus on Germany*, translated by Thomas Gordon
+- *The Reign of Tiberius*, translated by Thomas Gordon
+- *A Dialogue Concerning Oratory*, translated by Arthur Murphy
+- *Germany and Agricola*, Oxford translation revised, with an introduction by Edward Brooks, Jr.
+- *The Histories*, translated by W. Hamilton Fyfe
+
+The Annals survive as Books I–VI and XI–XVI. The Histories survive as Books I–IV and part of Book V. The source EPUBs are in `sources/tacitus/`.
+
+## What it remembers
+
+Reading place, type size, line spacing, and theme are stored in this browser under the `localStorage` key `epic-shelf:v1`. Nothing is sent anywhere. The place is per browser and per device.
+
+- Open a book again and the shelf offers **Resume**.
+- Each chapter has an address such as `#/read/tacitus-annals/1`.
+- **Places** on the shelf can download a backup file and restore it on another browser.
+- Contents, search, previous/next, and the arrow keys make it easy to move around a long work.
+
+## GitHub Pages
+
+The site is meant to be served from the root of this repository.
+
+1. Open **Settings → Pages**.
+2. Set **Source** to **Deploy from a branch**, branch `main`, folder `/ (root)`.
+3. The site appears at `https://taylor-brown.github.io/book-reader/`.
+
+Relative links are used throughout, so a project site in a subdirectory works. `.nojekyll` keeps GitHub from treating the folder as a Jekyll site.
+
+## Run locally
+
+Serve the folder. Opening `index.html` directly will not load the book files.
+
+```bash
+python3 -m http.server 8741 --bind 127.0.0.1
+```
+
+Then open `http://127.0.0.1:8741/`.
+
+## Rebuild the book files
+
+The checked-in JSON is enough to read. To regenerate the epics from Project Gutenberg, or the Tacitus books from the EPUBs in `sources/tacitus/`:
+
+```bash
+python3 scripts/build_books.py
+python3 scripts/build_tacitus.py
+```

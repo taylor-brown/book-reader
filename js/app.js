@@ -1,0 +1,622 @@
+(() => {
+  const STORE_KEY = "epic-shelf:v1";
+  const main = document.getElementById("main");
+  const topActions = document.getElementById("top-actions");
+  const drawer = document.getElementById("drawer");
+  const backdrop = document.getElementById("backdrop");
+  const toastEl = document.getElementById("toast");
+
+  const bookCache = new Map();
+  let catalog = [];
+  let saveTimer = 0;
+  let toastTimer = 0;
+  let activeBook = null;
+  let activeChapter = null;
+
+  const defaultState = () => ({
+    prefs: { theme: "paper", fontSize: 18, leading: 1.7 },
+    books: {},
+    last: null,
+  });
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return defaultState();
+      const parsed = JSON.parse(raw);
+      return {
+        ...defaultState(),
+        ...parsed,
+        prefs: { ...defaultState().prefs, ...(parsed.prefs || {}) },
+        books: parsed.books || {},
+      };
+    } catch {
+      return defaultState();
+    }
+  }
+
+  let state = loadState();
+
+  function saveState() {
+    localStorage.setItem(STORE_KEY, JSON.stringify(state));
+  }
+
+  function applyPrefs() {
+    const theme = state.prefs.theme === "paper" ? "" : state.prefs.theme;
+    if (theme) document.documentElement.dataset.theme = theme;
+    else document.documentElement.removeAttribute("data-theme");
+    document.documentElement.style.setProperty("--font-size", `${state.prefs.fontSize}px`);
+    document.documentElement.style.setProperty("--leading", String(state.prefs.leading));
+  }
+
+  function toast(message) {
+    toastEl.hidden = false;
+    toastEl.textContent = message;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.hidden = true;
+    }, 1800);
+  }
+
+  function parseRoute() {
+    const hash = location.hash.replace(/^#/, "") || "/";
+    const parts = hash.split("/").filter(Boolean);
+    if (parts[0] === "book" && parts[1]) return { name: "book", id: parts[1] };
+    if (parts[0] === "read" && parts[1]) {
+      return { name: "read", id: parts[1], chapter: parts[2] || "1", hit: parts[3] || "" };
+    }
+    return { name: "shelf" };
+  }
+
+  function go(path) {
+    location.hash = path;
+  }
+
+  async function getCatalog() {
+    if (catalog.length) return catalog;
+    const response = await fetch("books/catalog.json");
+    if (!response.ok) throw new Error("The shelf list could not be loaded.");
+    catalog = await response.json();
+    return catalog;
+  }
+
+  async function getBook(id) {
+    if (bookCache.has(id)) return bookCache.get(id);
+    const response = await fetch(`books/${id}.json`);
+    if (!response.ok) throw new Error("That book could not be opened.");
+    const book = await response.json();
+    bookCache.set(id, book);
+    return book;
+  }
+
+  function bookProgress(id, chapterCount) {
+    const place = state.books[id];
+    if (!place || !chapterCount) return 0;
+    const index = Math.max(0, Number(place.chapter) - 1);
+    const ratio = Math.min(1, Math.max(0, Number(place.ratio) || 0));
+    return Math.min(1, (index + ratio) / chapterCount);
+  }
+
+  function formatPercent(value) {
+    return `${Math.round(value * 100)}%`;
+  }
+
+  function readingMinutes(words) {
+    return Math.max(1, Math.round(words / 230));
+  }
+
+  function el(tag, attrs = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key === "class") node.className = value;
+      else if (key === "text") node.textContent = value;
+      else if (key.startsWith("on") && typeof value === "function") node.addEventListener(key.slice(2), value);
+      else if (value !== undefined && value !== null) node.setAttribute(key, value);
+    }
+    for (const child of children) {
+      if (child) node.append(child);
+    }
+    return node;
+  }
+
+  function setShelfChrome(isShelf) {
+    document.body.classList.toggle("shelf-mode", isShelf);
+    document.documentElement.classList.toggle("shelf-mode", isShelf);
+  }
+
+  function closeDrawer() {
+    drawer.hidden = true;
+    backdrop.hidden = true;
+    drawer.replaceChildren();
+  }
+
+  function openDrawer(title, build) {
+    drawer.hidden = false;
+    backdrop.hidden = false;
+    drawer.replaceChildren();
+    const close = el("button", { type: "button", text: "Close", onclick: closeDrawer });
+    drawer.append(el("div", { class: "contents-actions" }, [close]), el("h2", { text: title }));
+    build(drawer);
+    close.focus();
+  }
+
+  function renderStatus(message, kind = "status") {
+    main.replaceChildren(el("p", { class: kind, text: message }));
+  }
+
+  function chapterLabel(book, chapter) {
+    return chapter.subtitle ? `${chapter.title} · ${sentence(chapter.subtitle)}` : chapter.title;
+  }
+
+  function sentence(text) {
+    if (!text) return "";
+    const letters = text.replace(/[^A-Za-z]/g, "");
+    if (!(letters && letters === letters.toUpperCase() && letters.length > 8)) return text;
+    const small = new Set(["a", "an", "the", "and", "of", "to", "in", "on", "for", "from", "with", "by", "or"]);
+    return text.toLowerCase().replace(/[a-z]+(?:['’][a-z]+)?/g, (word, offset) => {
+      if (offset > 0 && small.has(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    });
+  }
+
+  function sameText(a, b) {
+    return (a || "").replace(/\s+/g, " ").trim().toLowerCase() === (b || "").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+
+  async function renderShelf() {
+    setShelfChrome(true);
+    document.title = "Epic Shelf";
+    topActions.replaceChildren(
+      el("button", { type: "button", text: "Places", onclick: openPlaces })
+    );
+    renderStatus("Opening the shelf…");
+    const books = await getCatalog();
+    const last = state.last && state.books[state.last] ? books.find((book) => book.id === state.last) : null;
+
+    const hero = el("section", { class: "shelf-hero" }, [
+      el("h1", { text: "Epics and Tacitus, one shelf." }),
+      el("p", {
+        text: "Read the epics, then the surviving works of Tacitus in the Church and Brodribb translation, with older public-domain editions beside them. Your place is kept in this browser, and every chapter has its own address so you can jump back.",
+      }),
+    ]);
+
+    const nodes = [hero];
+    if (last) {
+      const place = state.books[last.id];
+      const pct = bookProgress(last.id, last.chapters);
+      nodes.push(
+        el("section", { class: "continue" }, [
+          el("div", {}, [
+            el("strong", { text: `Continue ${last.title}` }),
+            el("span", {
+              text: `${place.chapterTitle || "Chapter " + place.chapter} · ${formatPercent(pct)} through`,
+            }),
+          ]),
+          el("a", { class: "button", href: `#/read/${last.id}/${place.chapter}`, text: "Resume" }),
+        ])
+      );
+    }
+
+    const groups = [];
+    for (const book of books) {
+      const name = book.group || "Books";
+      let group = groups.find((item) => item.name === name);
+      if (!group) {
+        group = { name, books: [] };
+        groups.push(group);
+      }
+      group.books.push(book);
+    }
+
+    for (const group of groups) {
+      nodes.push(el("h2", { class: "shelf-group", text: group.name }));
+      const grid = el("section", { class: "shelf-grid", "aria-label": group.name });
+      for (const book of group.books) {
+        const pct = bookProgress(book.id, book.chapters);
+        const place = state.books[book.id];
+        const unit = book.unit || "sections";
+        const cover = el("a", {
+          class: "book-card",
+          href: place ? `#/read/${book.id}/${place.chapter}` : `#/book/${book.id}`,
+        }, [
+          el("div", { class: "cover", style: `--accent:${book.accent}` }, [
+            el("div", {}, [
+              el("h2", { text: book.title }),
+              el("p", {
+                class: "byline",
+                text: book.byline || (book.translator ? `${book.author}, translated by ${book.translator}` : book.author),
+              }),
+            ]),
+            el("div", { class: "progress-track", "aria-hidden": "true" }, [
+              el("span", { style: `width:${Math.round(pct * 100)}%` }),
+            ]),
+          ]),
+          el("div", { class: "book-meta" }, [
+            el("div", { text: book.blurb }),
+            el("div", {
+              text: place
+                ? `${formatPercent(pct)} · stopped at ${place.chapterTitle || "chapter " + place.chapter}`
+                : `${book.chapters} ${unit} · about ${readingMinutes(book.words)} min`,
+            }),
+          ]),
+        ]);
+        const contents = el("a", { class: "button", href: `#/book/${book.id}`, text: "Contents" });
+        grid.append(el("div", { class: "shelf-item" }, [cover, contents]));
+      }
+      nodes.push(grid);
+    }
+    main.replaceChildren(...nodes);
+  }
+
+  async function renderBook(id) {
+    setShelfChrome(false);
+    renderStatus("Opening the contents…");
+    const book = await getBook(id);
+    document.title = `${book.title} · Epic Shelf`;
+    const place = state.books[id];
+    topActions.replaceChildren(
+      el("a", { class: "button", href: "#/", text: "Shelf" }),
+      el("button", { type: "button", text: "Search", onclick: () => openSearch(book) })
+    );
+
+    const startHref = place ? `#/read/${id}/${place.chapter}` : `#/read/${id}/1`;
+    const list = el("ol", { class: "chapter-list" });
+    for (const chapter of book.chapters) {
+      list.append(
+        el("li", {}, [
+          el("a", { href: `#/read/${id}/${chapter.id}` }, [
+            el("span", { text: chapter.title }),
+            chapter.subtitle ? el("small", { text: sentence(chapter.subtitle) }) : null,
+          ]),
+        ])
+      );
+    }
+
+    main.replaceChildren(
+      el("section", { class: "contents" }, [
+        el("p", { class: "lede", text: book.translator ? `${book.author} · ${book.translator}` : book.author }),
+        el("h1", { text: book.title }),
+        el("p", { class: "lede", text: book.blurb }),
+        el("div", { class: "contents-actions" }, [
+          el("a", { class: "button", href: startHref, text: place ? "Continue reading" : "Start reading" }),
+          book.sourceUrl
+            ? el("a", { class: "button", href: book.sourceUrl, text: book.source, target: "_blank", rel: "noreferrer" })
+            : el("span", { class: "lede", text: book.source }),
+        ]),
+        list,
+      ])
+    );
+  }
+
+  function currentRatio() {
+    const doc = document.documentElement;
+    const max = doc.scrollHeight - window.innerHeight;
+    if (max <= 0) return 0;
+    return Math.min(1, Math.max(0, window.scrollY / max));
+  }
+
+  function rememberPlace() {
+    if (!activeBook || !activeChapter) return;
+    const chapter = activeBook.chapters.find((item) => item.id === activeChapter);
+    const ratio = currentRatio();
+    state.books[activeBook.id] = {
+      chapter: activeChapter,
+      chapterTitle: chapter ? chapter.title : `Chapter ${activeChapter}`,
+      ratio,
+      updated: Date.now(),
+    };
+    if (ratio > 0.02 || Number(activeChapter) > 1) state.last = activeBook.id;
+    saveState();
+  }
+
+  function scheduleSave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(rememberPlace, 180);
+  }
+
+  async function renderReader(id, chapterId, hit) {
+    setShelfChrome(false);
+    renderStatus("Opening the book…");
+    const book = await getBook(id);
+    const chapter = book.chapters.find((item) => item.id === String(chapterId)) || book.chapters[0];
+    activeBook = book;
+    activeChapter = chapter.id;
+    document.title = `${chapter.title} · ${book.title}`;
+
+    const index = book.chapters.findIndex((item) => item.id === chapter.id);
+    const prev = book.chapters[index - 1];
+    const next = book.chapters[index + 1];
+
+    topActions.replaceChildren(
+      el("a", { class: "button", href: "#/", text: "Shelf" }),
+      el("a", { class: "button", href: `#/book/${id}`, text: "Contents" }),
+      el("button", { type: "button", text: "Search", onclick: () => openSearch(book) }),
+      el("button", { type: "button", text: "Aa", "aria-label": "Reading look", onclick: openLook })
+    );
+
+    const article = el("article", { class: "reader" });
+    article.append(el("p", { class: "lede", text: book.title }));
+    article.append(el("h1", { class: "reader-title", text: chapter.title }));
+    if (chapter.subtitle) article.append(el("p", { class: "subtitle", text: sentence(chapter.subtitle) }));
+
+    chapter.blocks.forEach((block, blockIndex) => {
+      if (block.type === "note" && sameText(block.text, chapter.subtitle)) return;
+      if (block.type === "verse") {
+        const verse = el("div", { class: "verse", id: `b${blockIndex}` });
+        for (const line of block.lines) verse.append(el("p", { text: line }));
+        article.append(verse);
+      } else if (block.type === "h") {
+        article.append(el("h2", { class: "section-head", id: `b${blockIndex}`, text: block.text }));
+      } else {
+        article.append(
+          el("p", {
+            class: block.type === "note" ? "note" : "",
+            id: `b${blockIndex}`,
+            text: block.text,
+          })
+        );
+      }
+    });
+
+    const nav = el("nav", { class: "reader-nav", "aria-label": "Chapter" }, [
+      prev
+        ? el("button", { type: "button", text: "Previous", onclick: () => go(`/read/${id}/${prev.id}`) })
+        : el("button", { type: "button", text: "Previous", disabled: "true" }),
+      el("div", {
+        class: "place",
+        text: `${index + 1} / ${book.chapters.length}`,
+      }),
+      next
+        ? el("button", { type: "button", text: "Next", onclick: () => go(`/read/${id}/${next.id}`) })
+        : el("a", { class: "button", href: `#/book/${id}`, text: "Finished" }),
+    ]);
+
+    main.replaceChildren(el("section", { class: "reader-wrap" }, [article]), nav);
+
+    const place = state.books[id];
+    requestAnimationFrame(() => {
+      if (hit) {
+        const target = document.getElementById(hit);
+        if (target) {
+          target.classList.add("mark");
+          target.scrollIntoView({ block: "center" });
+        }
+      } else if (place && place.chapter === chapter.id && place.ratio > 0.02) {
+        const max = document.documentElement.scrollHeight - window.innerHeight;
+        window.scrollTo(0, Math.round(max * place.ratio));
+      } else {
+        window.scrollTo(0, 0);
+      }
+      rememberPlace();
+    });
+  }
+
+  function openLook() {
+    openDrawer("Reading look", (root) => {
+      const theme = el("select", { id: "theme" });
+      for (const [value, label] of [
+        ["paper", "Paper"],
+        ["sepia", "Sepia"],
+        ["night", "Night"],
+      ]) {
+        const option = el("option", { value, text: label });
+        if (state.prefs.theme === value) option.selected = true;
+        theme.append(option);
+      }
+      theme.addEventListener("change", () => {
+        state.prefs.theme = theme.value;
+        applyPrefs();
+        saveState();
+      });
+
+      const font = el("input", {
+        type: "range",
+        min: "16",
+        max: "26",
+        step: "1",
+        value: String(state.prefs.fontSize),
+      });
+      font.addEventListener("input", () => {
+        state.prefs.fontSize = Number(font.value);
+        applyPrefs();
+        saveState();
+      });
+
+      const leading = el("input", {
+        type: "range",
+        min: "1.4",
+        max: "2",
+        step: "0.05",
+        value: String(state.prefs.leading),
+      });
+      leading.addEventListener("input", () => {
+        state.prefs.leading = Number(leading.value);
+        applyPrefs();
+        saveState();
+      });
+
+      root.append(
+        el("label", {}, [el("span", { text: "Theme" }), theme]),
+        el("label", {}, [el("span", { text: "Type size" }), font]),
+        el("label", {}, [el("span", { text: "Line spacing" }), leading]),
+        el("p", {
+          class: "lede",
+          text: "Keys: N and P change chapter, / searches, T opens contents, Esc closes a panel.",
+        })
+      );
+    });
+  }
+
+  function blockText(block) {
+    return block.type === "verse" ? block.lines.join(" ") : block.text;
+  }
+
+  function openSearch(book) {
+    openDrawer(`Search ${book.title}`, (root) => {
+      const input = el("input", {
+        type: "search",
+        placeholder: "A name, a place, a line",
+        "aria-label": "Search this book",
+      });
+      const hits = el("div", { class: "hits" });
+      const summary = el("p", { class: "lede", text: "Type at least two letters." });
+      input.addEventListener("input", () => {
+        const query = input.value.trim().toLowerCase();
+        hits.replaceChildren();
+        if (query.length < 2) {
+          summary.textContent = "Type at least two letters.";
+          return;
+        }
+        let count = 0;
+        for (const chapter of book.chapters) {
+          chapter.blocks.forEach((block, blockIndex) => {
+            const text = blockText(block);
+            const at = text.toLowerCase().indexOf(query);
+            if (at === -1 || count >= 40) return;
+            count += 1;
+            const start = Math.max(0, at - 42);
+            const snippet = text.slice(start, at + query.length + 72);
+            hits.append(
+              el("a", {
+                class: "hit",
+                href: `#/read/${book.id}/${chapter.id}/b${blockIndex}`,
+                onclick: closeDrawer,
+              }, [
+                el("span", { text: chapter.title }),
+                el("small", { text: `${start > 0 ? "…" : ""}${snippet}${at + query.length + 72 < text.length ? "…" : ""}` }),
+              ])
+            );
+          });
+        }
+        summary.textContent = count ? `${count} passages` : "No passages matched.";
+      });
+      root.append(input, summary, hits);
+      input.focus();
+    });
+  }
+
+  function openPlaces() {
+    openDrawer("Saved places", (root) => {
+      const entries = Object.entries(state.books);
+      if (!entries.length) {
+        root.append(el("p", { class: "lede", text: "No places saved yet. Open a book and the shelf will keep your spot." }));
+      } else {
+        const list = el("div", { class: "chapter-list" });
+        for (const [id, place] of entries) {
+          const book = catalog.find((item) => item.id === id);
+          list.append(
+            el("a", { href: `#/read/${id}/${place.chapter}`, onclick: closeDrawer }, [
+              el("span", { text: book ? book.title : id }),
+              el("small", { text: place.chapterTitle || `Chapter ${place.chapter}` }),
+            ])
+          );
+        }
+        root.append(list);
+      }
+
+      const exportBtn = el("button", {
+        type: "button",
+        text: "Download places",
+        onclick: () => {
+          const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const link = el("a", { href: url, download: "epic-shelf-places.json" });
+          link.click();
+          URL.revokeObjectURL(url);
+        },
+      });
+      const file = el("input", { type: "file", accept: "application/json", hidden: "true" });
+      file.addEventListener("change", async () => {
+        const chosen = file.files && file.files[0];
+        if (!chosen) return;
+        try {
+          const parsed = JSON.parse(await chosen.text());
+          if (!parsed || typeof parsed !== "object" || !parsed.books) throw new Error("bad file");
+          state = {
+            ...defaultState(),
+            ...parsed,
+            prefs: { ...defaultState().prefs, ...(parsed.prefs || {}) },
+            books: parsed.books || {},
+          };
+          saveState();
+          applyPrefs();
+          closeDrawer();
+          toast("Places restored");
+          route();
+        } catch {
+          toast("That file is not a places backup");
+        }
+      });
+      const importBtn = el("button", { type: "button", text: "Restore places", onclick: () => file.click() });
+      root.append(el("div", { class: "contents-actions" }, [exportBtn, importBtn, file]));
+    });
+  }
+
+  async function route() {
+    closeDrawer();
+    activeBook = null;
+    activeChapter = null;
+    const current = parseRoute();
+    try {
+      if (current.name === "book") await renderBook(current.id);
+      else if (current.name === "read") await renderReader(current.id, current.chapter, current.hit);
+      else await renderShelf();
+    } catch (error) {
+      setShelfChrome(current.name === "shelf");
+      renderStatus(error.message || "Something went wrong.", "error");
+    }
+  }
+
+  backdrop.addEventListener("click", closeDrawer);
+
+  window.addEventListener("hashchange", route);
+  window.addEventListener("scroll", () => {
+    if (parseRoute().name === "read") scheduleSave();
+  }, { passive: true });
+  window.addEventListener("pagehide", rememberPlace);
+
+  window.addEventListener("keydown", (event) => {
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement) {
+      if (event.key === "Escape") closeDrawer();
+      return;
+    }
+    const current = parseRoute();
+    if (event.key === "Escape") closeDrawer();
+    if (current.name !== "read" || !activeBook) return;
+    const index = activeBook.chapters.findIndex((chapter) => chapter.id === activeChapter);
+    if (event.key === "n" || event.key === "ArrowRight") {
+      const next = activeBook.chapters[index + 1];
+      if (next) go(`/read/${activeBook.id}/${next.id}`);
+    } else if (event.key === "p" || event.key === "ArrowLeft") {
+      const prev = activeBook.chapters[index - 1];
+      if (prev) go(`/read/${activeBook.id}/${prev.id}`);
+    } else if (event.key === "/") {
+      event.preventDefault();
+      openSearch(activeBook);
+    } else if (event.key === "t") {
+      go(`/book/${activeBook.id}`);
+    }
+  });
+
+  let touchX = 0;
+  let touchY = 0;
+  window.addEventListener("touchstart", (event) => {
+    const touch = event.changedTouches[0];
+    touchX = touch.clientX;
+    touchY = touch.clientY;
+  }, { passive: true });
+  window.addEventListener("touchend", (event) => {
+    if (parseRoute().name !== "read" || !activeBook) return;
+    const touch = event.changedTouches[0];
+    const dx = touch.clientX - touchX;
+    const dy = touch.clientY - touchY;
+    if (Math.abs(dx) < 70 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    const index = activeBook.chapters.findIndex((chapter) => chapter.id === activeChapter);
+    if (dx < 0 && activeBook.chapters[index + 1]) go(`/read/${activeBook.id}/${activeBook.chapters[index + 1].id}`);
+    if (dx > 0 && activeBook.chapters[index - 1]) go(`/read/${activeBook.id}/${activeBook.chapters[index - 1].id}`);
+  }, { passive: true });
+
+  applyPrefs();
+  if (!location.hash) location.hash = "#/";
+  else route();
+})();
