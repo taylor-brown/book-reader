@@ -34,10 +34,11 @@ The Annals survive as Books I–VI and XI–XVI. The Histories survive as Books 
 Reading place, type size, line spacing, theme, and word swaps are stored in this browser under the `localStorage` key `folio:v1`. Nothing is sent anywhere. The place is per browser and per device. Places saved under the earlier `epic-shelf:v1` key are picked up once and moved to the new key.
 
 - Open a book again and the shelf offers **Resume**.
+- The shelf search box filters books by title. Press `/` on the shelf to focus it.
 - Each chapter has an address such as `#/read/tacitus-annals/1`.
 - **Places** on the shelf can download a backup file and restore it on another browser.
 - **Words** on the shelf edits site-wide swaps that apply in every book. The starter list maps ordinary swear words to milder replacements. **Words** in a book saves swaps for that book only. A per-book swap overrides a site-wide swap for the same word. Replacements appear when the book is displayed; the stored book files stay unchanged.
-- Contents, search, previous/next, and the arrow keys make it easy to move around a long work.
+- Contents, search inside a book, previous/next, and the arrow keys make it easy to move around a long work.
 
 ## GitHub Pages
 
