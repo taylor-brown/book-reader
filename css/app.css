@@ -419,11 +419,12 @@ main:focus { outline: none; }
   margin: 0.7rem 0;
 }
 
-.drawer input[type="search"], .drawer input[type="range"] {
+.drawer input[type="search"], .drawer input[type="range"], .drawer input[type="text"] {
   width: 100%;
 }
 
 .drawer input[type="search"],
+.drawer input[type="text"],
 .drawer select {
   border: 1px solid var(--rule);
   background: var(--paper-2);
@@ -432,6 +433,26 @@ main:focus { outline: none; }
   padding: 0.65rem 0.75rem;
   font: inherit;
 }
+
+.swap-form, .swap-list {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0.9rem 0;
+}
+
+.swap-row {
+  display: grid;
+  grid-template-columns: minmax(4.5rem, 7rem) auto minmax(0, 1fr) auto;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.swap-row strong {
+  overflow-wrap: anywhere;
+  font-weight: 650;
+}
+
+.swap-arrow { color: var(--muted); }
 
 .drawer select { min-width: 8rem; }
 
@@ -475,4 +496,6 @@ body.shelf-mode .status, body.shelf-mode .error { color: #f4eadc; }
   .topbar { align-items: center; flex-wrap: wrap; padding-inline: 0.7rem; }
   .top-actions { flex-wrap: wrap; }
   .top-actions button, .top-actions .button { padding: 0.32rem 0.5rem; font-size: 0.8rem; }
+  .swap-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .swap-row strong, .swap-row input { grid-column: 1 / -1; }
 }
